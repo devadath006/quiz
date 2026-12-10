@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "./supabase";
 
-const TYPES = { mcq: "MCQ", hint: "Hint round", image: "Image recognition", voice: "Voice recognition" };
+const TYPES = {
+  mcq: "MCQ",
+  hint: "Hint round",
+  image: "Image recognition",
+  voice: "Voice recognition",
+  reveal: "Reveal round (no timer)",
+  pause: "Pause-timer round",
+};
 const norm = (s) => (s || "").toLowerCase().replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim();
+const timerText = (r) => (r.type === "reveal" ? "no timer" : `${r.timer_seconds} seconds each`);
 
 export default function App() {
   const [view, setView] = useState("home");
@@ -85,7 +93,7 @@ function Play({ quiz, onExit }) {
                 <div>
                   <h2>{r.title}</h2>
                   <p>{TYPES[r.type]}</p>
-                  <p className="muted">{n === 0 ? "No questions yet" : `${n} ${n === 1 ? "question" : "questions"} · ${r.timer_seconds}s each`}</p>
+                  <p className="muted">{n === 0 ? "No questions yet" : `${n} ${n === 1 ? "question" : "questions"} · ${r.type === "reveal" ? "no timer" : r.timer_seconds + "s each"}`}</p>
                   {done.includes(r.id) && <span className="badge">✓ Completed</span>}
                 </div>
               </div>
@@ -105,7 +113,7 @@ function Play({ quiz, onExit }) {
         <div className="round-banner">
           <h2>{round.title}</h2>
           <p>{TYPES[round.type]}</p>
-          <p className="muted">{n} {n === 1 ? "question" : "questions"} · {round.timer_seconds} seconds each</p>
+          <p className="muted">{n} {n === 1 ? "question" : "questions"} · {timerText(round)}</p>
           <button onClick={() => setStarted(true)}>Start</button>
           <div><button className="ghost" style={{ marginTop: 12 }} onClick={backToRounds}>Back to rounds</button></div>
         </div>
@@ -130,7 +138,13 @@ function Play({ quiz, onExit }) {
 }
 
 function Question({ round, q, onNext, isLast }) {
+  const noTimer = round.type === "reveal";
+  const canPause = round.type === "pause";
+  const viewOnly = noTimer || canPause; // no options, no answer box: only "View answer"
+  const hasInput = ["hint", "image", "voice"].includes(round.type);
+
   const [left, setLeft] = useState(round.timer_seconds);
+  const [paused, setPaused] = useState(false);
   const [locked, setLocked] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
   const [shown, setShown] = useState(false);
@@ -142,11 +156,11 @@ function Question({ round, q, onNext, isLast }) {
   const options = q.options || [];
 
   useEffect(() => {
-    if (locked) return;
+    if (noTimer || locked || paused) return;
     if (left <= 0) { setLocked(true); setTimedOut(true); return; }
     const t = setTimeout(() => setLeft((l) => l - 1), 1000);
     return () => clearTimeout(t);
-  }, [left, locked]);
+  }, [left, locked, paused, noTimer]);
 
   const listen = () => {
     const R = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -161,12 +175,17 @@ function Question({ round, q, onNext, isLast }) {
   };
 
   const correct = round.type === "mcq" ? sel === q.answer : norm(text) === norm(q.answer);
+  const showImage = q.image_url && (round.type === "image" || viewOnly);
 
   return (
     <>
-      <div className={"timer" + (left <= 5 ? " low" : "")}>{left}s</div>
+      {!noTimer && (
+        <div className={"timer" + (left <= 5 ? " low" : "")}>
+          {left}s{paused && !locked && <span className="paused-tag"> · Paused</span>}
+        </div>
+      )}
       {timedOut && <div className="timeout">Time out! Click “View answer” to see the answer.</div>}
-      {round.type === "image" && q.image_url && <img className="img" src={q.image_url} alt="Identify this" />}
+      {showImage && <img className="img" src={q.image_url} alt="Question" />}
       {round.type === "voice" && q.audio_url && (
         <div style={{ textAlign: "center", margin: "12px 0" }}>
           <audio controls src={q.audio_url} style={{ width: "100%", maxWidth: 420 }} />
@@ -190,9 +209,7 @@ function Question({ round, q, onNext, isLast }) {
           {hints.slice(0, hintCount).map((h, k) => (
             <div className="hint" key={k}>
               <b>Hint {k + 1}</b>
-              {typeof h === "string"
-                ? <div>{h}</div>
-                : <img src={h.img} alt={`Hint ${k + 1}`} />}
+              {typeof h === "string" ? <div>{h}</div> : <img src={h.img} alt={`Hint ${k + 1}`} />}
             </div>
           ))}
           {hintCount < hints.length && !locked && (
@@ -202,7 +219,7 @@ function Question({ round, q, onNext, isLast }) {
         </div>
       )}
 
-      {round.type !== "mcq" && (
+      {hasInput && (
         <div style={{ maxWidth: 480, margin: "16px auto 0" }}>
           <input placeholder="Type your answer" value={text} disabled={locked} onChange={(e) => setText(e.target.value)} />
           {round.type === "voice" && (
@@ -214,14 +231,27 @@ function Question({ round, q, onNext, isLast }) {
 
       {shown && (
         <p className="ans">
-          Answer: <b>{q.answer}</b> — {correct ? <span style={{ color: "var(--ok)" }}>Correct</span> : <span style={{ color: "var(--bad)" }}>Not correct</span>}
+          Answer: <b>{q.answer}</b>
+          {!viewOnly && <> — {correct ? <span style={{ color: "var(--ok)" }}>Correct</span> : <span style={{ color: "var(--bad)" }}>Not correct</span>}</>}
         </p>
       )}
 
       <div className="actions">
-        {!locked && <button onClick={() => setLocked(true)}>Lock answer</button>}
-        {locked && !shown && <button onClick={() => setShown(true)}>View answer</button>}
-        {shown && <button onClick={onNext}>{isLast ? "Finish round" : "Next"}</button>}
+        {viewOnly ? (
+          <>
+            {canPause && !locked && (
+              <button className="ghost" onClick={() => setPaused((p) => !p)}>{paused ? "Resume timer" : "Pause timer"}</button>
+            )}
+            {!shown && <button onClick={() => { setLocked(true); setShown(true); }}>View answer</button>}
+            {shown && <button onClick={onNext}>{isLast ? "Finish round" : "Next"}</button>}
+          </>
+        ) : (
+          <>
+            {!locked && <button onClick={() => setLocked(true)}>Lock answer</button>}
+            {locked && !shown && <button onClick={() => setShown(true)}>View answer</button>}
+            {shown && <button onClick={onNext}>{isLast ? "Finish round" : "Next"}</button>}
+          </>
+        )}
       </div>
     </>
   );
@@ -259,7 +289,8 @@ function Settings({ onFinish }) {
   const delQuiz = async (id) => { if (!confirm("Delete this quiz and everything in it?")) return; await supabase.from("quizzes").delete().eq("id", id); setQuiz(null); setRound(null); loadQuizzes(); };
   const addRound = async () => {
     if (!rf.title.trim()) return;
-    const { data, error } = await supabase.from("rounds").insert({ ...rf, timer_seconds: Number(rf.timer_seconds) || 30, quiz_id: quiz.id, position: rounds.length }).select().single();
+    const timer = rf.type === "reveal" ? 0 : Number(rf.timer_seconds) || 30;
+    const { data, error } = await supabase.from("rounds").insert({ title: rf.title.trim(), type: rf.type, timer_seconds: timer, quiz_id: quiz.id, position: rounds.length }).select().single();
     if (error) return alert(error.message);
     setRf({ ...rf, title: "" }); loadRounds(quiz.id);
     setRound(data); setQuestions([]); setQf(blank); setAfter(false);
@@ -336,10 +367,11 @@ function Settings({ onFinish }) {
     if (t === "image" && !qf.image_url) return alert("Add an image.");
     if (t === "hint" && qf.hintList.length === 0) return alert("Add at least one hint (text or image).");
     if (uploading || recording) return alert("Please wait for the upload / recording to finish.");
+    const withImage = t === "image" || t === "reveal" || t === "pause";
     const { error } = await supabase.from("questions").insert({
       round_id: round.id, question: qf.question.trim(), answer: qf.answer.trim(), position: questions.length,
       options: t === "mcq" ? opts : [],
-      image_url: t === "image" ? qf.image_url : null,
+      image_url: withImage && qf.image_url ? qf.image_url : null,
       audio_url: t === "voice" && qf.audio_url ? qf.audio_url : null,
       hints: t === "hint" ? qf.hintList : [],
     });
@@ -371,15 +403,23 @@ function Settings({ onFinish }) {
           <select value={rf.type} onChange={(e) => setRf({ ...rf, type: e.target.value })}>
             {Object.entries(TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
-          <label className="muted">Timer per question (seconds)</label>
-          <input type="number" min="5" value={rf.timer_seconds} onChange={(e) => setRf({ ...rf, timer_seconds: e.target.value })} />
+          {rf.type === "reveal" ? (
+            <p className="muted">This round has no timer. Players only click “View answer”.</p>
+          ) : (
+            <>
+              <label className="muted">Timer per question (seconds)</label>
+              <input type="number" min="5" value={rf.timer_seconds} onChange={(e) => setRf({ ...rf, timer_seconds: e.target.value })} />
+            </>
+          )}
           <button onClick={addRound}>Add round</button>
           {rounds.map((r) => (
             <div className="row" key={r.id}>
               <span>{r.title} <span className="muted">({TYPES[r.type]})</span></span>
               <span>
-                <input type="number" min="5" defaultValue={r.timer_seconds} style={{ width: 80, margin: 0 }} aria-label="Timer seconds"
-                  onBlur={(e) => Number(e.target.value) !== r.timer_seconds && updTimer(r, e.target.value)} />{" "}
+                {r.type !== "reveal" && (
+                  <input type="number" min="5" defaultValue={r.timer_seconds} style={{ width: 80, margin: 0 }} aria-label="Timer seconds"
+                    onBlur={(e) => Number(e.target.value) !== r.timer_seconds && updTimer(r, e.target.value)} />
+                )}{" "}
                 <button className="ghost" onClick={() => { setRound(r); setAfter(false); loadQs(r.id); setQf(blank); }}>Questions</button>{" "}
                 <button className="del" onClick={() => delRound(r.id)}>Delete</button>
               </span>
@@ -437,13 +477,18 @@ function Settings({ onFinish }) {
                 </div>
               )}
 
-              {round.type === "image" && (
+              {(round.type === "image" || round.type === "reveal" || round.type === "pause") && (
                 <>
-                  <label className="muted">Upload image</label>
+                  <label className="muted">{round.type === "image" ? "Upload image" : "Image (optional)"}</label>
                   <input type="file" accept="image/*" onChange={(e) => upload(e.target.files[0], "quiz-images", "image_url")} />
                   <input placeholder="…or paste image URL" value={qf.image_url} onChange={(e) => setQf({ ...qf, image_url: e.target.value })} />
                   {uploading && <p className="muted">Uploading…</p>}
-                  {qf.image_url && <img src={qf.image_url} alt="Preview" style={{ maxWidth: 240, maxHeight: 180, borderRadius: 8, display: "block", margin: "8px 0" }} />}
+                  {qf.image_url && (
+                    <div style={{ margin: "8px 0" }}>
+                      <img src={qf.image_url} alt="Preview" style={{ maxWidth: 240, maxHeight: 180, borderRadius: 8, display: "block", marginBottom: 8 }} />
+                      {round.type !== "image" && <button className="del" onClick={() => setQf({ ...qf, image_url: "" })}>Remove image</button>}
+                    </div>
+                  )}
                 </>
               )}
 
