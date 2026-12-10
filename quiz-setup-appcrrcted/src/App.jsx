@@ -138,7 +138,7 @@ function Question({ round, q, onNext, isLast }) {
   const [text, setText] = useState("");
   const [hintCount, setHintCount] = useState(0);
   const [listening, setListening] = useState(false);
-  const hints = q.hints || [];
+  const hints = q.hints || []; // each hint is a string (text) or { img: url }
   const options = q.options || [];
 
   useEffect(() => {
@@ -166,7 +166,7 @@ function Question({ round, q, onNext, isLast }) {
     <>
       <div className={"timer" + (left <= 5 ? " low" : "")}>{left}s</div>
       {timedOut && <div className="timeout">Time out! Click “View answer” to see the answer.</div>}
-      {(round.type === "image" || round.type === "hint") && q.image_url && <img className="img" src={q.image_url} alt="Identify this" />}
+      {round.type === "image" && q.image_url && <img className="img" src={q.image_url} alt="Identify this" />}
       {round.type === "voice" && q.audio_url && (
         <div style={{ textAlign: "center", margin: "12px 0" }}>
           <audio controls src={q.audio_url} style={{ width: "100%", maxWidth: 420 }} />
@@ -187,7 +187,14 @@ function Question({ round, q, onNext, isLast }) {
 
       {round.type === "hint" && (
         <div>
-          {hints.slice(0, hintCount).map((h, k) => <div className="hint" key={k}>Hint {k + 1}: {h}</div>)}
+          {hints.slice(0, hintCount).map((h, k) => (
+            <div className="hint" key={k}>
+              <b>Hint {k + 1}</b>
+              {typeof h === "string"
+                ? <div>{h}</div>
+                : <img src={h.img} alt={`Hint ${k + 1}`} />}
+            </div>
+          ))}
           {hintCount < hints.length && !locked && (
             <div className="actions"><button className="ghost" onClick={() => setHintCount(hintCount + 1)}>
               {hintCount === 0 ? "Show hint" : "Next hint"} ({hintCount}/{hints.length})</button></div>
@@ -230,7 +237,7 @@ function Settings({ onFinish }) {
   const [after, setAfter] = useState(false);
   const [title, setTitle] = useState("");
   const [rf, setRf] = useState({ title: "", type: "mcq", timer_seconds: 30 });
-  const blank = { question: "", options: ["", "", "", ""], answer: "", hints: "", image_url: "", audio_url: "" };
+  const blank = { question: "", options: ["", "", "", ""], answer: "", hintList: [], hintText: "", hintUrl: "", image_url: "", audio_url: "" };
   const [qf, setQf] = useState(blank);
   const [uploading, setUploading] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -260,18 +267,42 @@ function Settings({ onFinish }) {
   const delRound = async (id) => { if (!confirm("Delete this round?")) return; await supabase.from("rounds").delete().eq("id", id); setRound(null); setAfter(false); loadRounds(quiz.id); };
   const updTimer = async (r, v) => { await supabase.from("rounds").update({ timer_seconds: Number(v) || 30 }).eq("id", r.id); loadRounds(quiz.id); };
 
-  // Generic upload to a storage bucket; stores the public URL in qf[field]
+  // Upload to a storage bucket. Returns the public URL; also stores it in qf[field] when a field is given.
   const upload = async (file, bucket, field) => {
-    if (!file) return;
+    if (!file) return null;
     setUploading(true);
     const safe = file.name.replace(/[^\w.\-]/g, "_");
     const path = `${Date.now()}-${safe}`;
     const { error } = await supabase.storage.from(bucket).upload(path, file, { contentType: file.type || undefined });
     setUploading(false);
-    if (error) return alert(error.message);
+    if (error) { alert(error.message); return null; }
     const url = supabase.storage.from(bucket).getPublicUrl(path).data.publicUrl;
-    setQf((f) => ({ ...f, [field]: url }));
+    if (field) setQf((f) => ({ ...f, [field]: url }));
+    return url;
   };
+
+  // Hint builder (hint rounds): each hint is text or an image, shown in this order
+  const addTextHint = () => {
+    const t = qf.hintText.trim();
+    if (!t) return;
+    setQf((f) => ({ ...f, hintList: [...f.hintList, t], hintText: "" }));
+  };
+  const addImageHintFile = async (file) => {
+    const url = await upload(file, "quiz-images", null);
+    if (url) setQf((f) => ({ ...f, hintList: [...f.hintList, { img: url }] }));
+  };
+  const addImageHintUrl = () => {
+    const u = qf.hintUrl.trim();
+    if (!u) return;
+    setQf((f) => ({ ...f, hintList: [...f.hintList, { img: u }], hintUrl: "" }));
+  };
+  const removeHint = (k) => setQf((f) => ({ ...f, hintList: f.hintList.filter((_, i) => i !== k) }));
+  const moveHint = (k, d) => setQf((f) => {
+    const a = [...f.hintList]; const j = k + d;
+    if (j < 0 || j >= a.length) return f;
+    [a[k], a[j]] = [a[j], a[k]];
+    return { ...f, hintList: a };
+  });
 
   // Record audio with the microphone
   const startRec = async () => {
@@ -303,13 +334,14 @@ function Settings({ onFinish }) {
     if (!qf.question.trim() || !qf.answer.trim()) return alert("Question and answer are required.");
     if (t === "mcq" && (opts.length < 2 || !opts.includes(qf.answer.trim()))) return alert("Add at least 2 options; the answer must match one option.");
     if (t === "image" && !qf.image_url) return alert("Add an image.");
+    if (t === "hint" && qf.hintList.length === 0) return alert("Add at least one hint (text or image).");
     if (uploading || recording) return alert("Please wait for the upload / recording to finish.");
     const { error } = await supabase.from("questions").insert({
       round_id: round.id, question: qf.question.trim(), answer: qf.answer.trim(), position: questions.length,
       options: t === "mcq" ? opts : [],
-      image_url: (t === "image" || t === "hint") && qf.image_url ? qf.image_url : null,
+      image_url: t === "image" ? qf.image_url : null,
       audio_url: t === "voice" && qf.audio_url ? qf.audio_url : null,
-      hints: t === "hint" ? qf.hints.split("\n").map((h) => h.trim()).filter(Boolean) : [],
+      hints: t === "hint" ? qf.hintList : [],
     });
     if (error) return alert(error.message);
     setQf(blank); loadQs(round.id);
@@ -375,20 +407,43 @@ function Settings({ onFinish }) {
               {round.type === "mcq" && qf.options.map((o, k) => (
                 <input key={k} placeholder={`Option ${k + 1}`} value={o} onChange={(e) => { const op = [...qf.options]; op[k] = e.target.value; setQf({ ...qf, options: op }); }} />
               ))}
-              {round.type === "hint" && <textarea rows={4} placeholder="Hints, one per line (shown one by one)" value={qf.hints} onChange={(e) => setQf({ ...qf, hints: e.target.value })} />}
 
-              {(round.type === "image" || round.type === "hint") && (
+              {round.type === "hint" && (
+                <div className="hint-builder">
+                  <label className="muted">Hints (shown one by one, in this order)</label>
+                  {qf.hintList.map((h, k) => (
+                    <div className="row hint-item" key={k}>
+                      <span>
+                        <b>Hint {k + 1}: </b>
+                        {typeof h === "string" ? h : <img src={h.img} alt={`Hint ${k + 1}`} style={{ maxHeight: 60, borderRadius: 6, verticalAlign: "middle" }} />}
+                      </span>
+                      <span>
+                        <button className="ghost" style={{ padding: "4px 10px" }} onClick={() => moveHint(k, -1)} disabled={k === 0} aria-label="Move up">↑</button>{" "}
+                        <button className="ghost" style={{ padding: "4px 10px" }} onClick={() => moveHint(k, 1)} disabled={k === qf.hintList.length - 1} aria-label="Move down">↓</button>{" "}
+                        <button className="del" onClick={() => removeHint(k)}>Remove</button>
+                      </span>
+                    </div>
+                  ))}
+
+                  <input placeholder="Type a text hint" value={qf.hintText} onChange={(e) => setQf({ ...qf, hintText: e.target.value })}
+                    onKeyDown={(e) => e.key === "Enter" && addTextHint()} />
+                  <button className="ghost" onClick={addTextHint}>+ Add text hint</button>
+
+                  <label className="muted" style={{ display: "block", marginTop: 14 }}>Image hint: upload a picture</label>
+                  <input type="file" accept="image/*" onChange={(e) => { addImageHintFile(e.target.files[0]); e.target.value = ""; }} />
+                  <input placeholder="…or paste image URL" value={qf.hintUrl} onChange={(e) => setQf({ ...qf, hintUrl: e.target.value })} />
+                  <button className="ghost" onClick={addImageHintUrl}>+ Add image hint from URL</button>
+                  {uploading && <p className="muted">Uploading…</p>}
+                </div>
+              )}
+
+              {round.type === "image" && (
                 <>
-                  <label className="muted">{round.type === "hint" ? "Image (optional)" : "Upload image"}</label>
+                  <label className="muted">Upload image</label>
                   <input type="file" accept="image/*" onChange={(e) => upload(e.target.files[0], "quiz-images", "image_url")} />
                   <input placeholder="…or paste image URL" value={qf.image_url} onChange={(e) => setQf({ ...qf, image_url: e.target.value })} />
                   {uploading && <p className="muted">Uploading…</p>}
-                  {qf.image_url && (
-                    <div style={{ margin: "8px 0" }}>
-                      <img src={qf.image_url} alt="Preview" style={{ maxWidth: 240, maxHeight: 180, borderRadius: 8, display: "block", marginBottom: 8 }} />
-                      {round.type === "hint" && <button className="del" onClick={() => setQf({ ...qf, image_url: "" })}>Remove image</button>}
-                    </div>
-                  )}
+                  {qf.image_url && <img src={qf.image_url} alt="Preview" style={{ maxWidth: 240, maxHeight: 180, borderRadius: 8, display: "block", margin: "8px 0" }} />}
                 </>
               )}
 
