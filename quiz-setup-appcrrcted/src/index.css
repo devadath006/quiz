@@ -35,3 +35,7 @@ input,select,textarea{width:100%;padding:10px 14px;margin:4px 0 10px;border-radi
 .ans{text-align:center;font-size:22px;margin:16px 0}
 .actions{display:flex;gap:12px;justify-content:center;margin-top:18px;flex-wrap:wrap}
 .muted{color:var(--mut)}
+.round-card h2{font-size:clamp(24px,4vw,34px)}
+.round-card p{margin:6px 0}
+.round-card.disabled{opacity:.45;cursor:not-allowed}
+.badge{display:inline-block;margin-top:8px;padding:4px 12px;border-radius:999px;background:var(--ok);color:#fff;font-size:13px;font-weight:600}

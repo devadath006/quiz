@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "./supabase";
 
 const TYPES = { mcq: "MCQ", hint: "Hint round", image: "Image recognition", voice: "Voice recognition" };
@@ -38,7 +38,7 @@ export default function App() {
             </div>
           </>
         )}
-        {view === "settings" && <Settings />}
+        {view === "settings" && <Settings onFinish={() => { load(); setView("home"); }} />}
         {view === "play" && <Play quiz={active} onExit={() => setView("home")} />}
       </main>
       <footer>© {new Date().getFullYear()} Khyathi Technologies. All rights reserved.</footer>
@@ -48,41 +48,88 @@ export default function App() {
 
 /* ---------------- PLAY ---------------- */
 function Play({ quiz, onExit }) {
-  const [items, setItems] = useState(null);
-  const [i, setI] = useState(0);
-  const [score, setScore] = useState(0);
+  const [rounds, setRounds] = useState(null);
+  const [roundId, setRoundId] = useState(null); // null = show round blocks
+  const [started, setStarted] = useState(false);
+  const [qi, setQi] = useState(0);
+  const [done, setDone] = useState([]);
 
   useEffect(() => {
     (async () => {
       const { data } = await supabase.from("rounds").select("*, questions(*)").eq("quiz_id", quiz.id).order("position");
-      const list = [];
-      (data || []).forEach((r) => (r.questions || []).sort((a, b) => a.position - b.position).forEach((q) => list.push({ round: r, q })));
-      setItems(list);
+      setRounds((data || []).map((r) => ({ ...r, questions: (r.questions || []).sort((a, b) => a.position - b.position) })));
     })();
   }, [quiz.id]);
 
-  if (!items) return <p>Loading…</p>;
-  if (items.length === 0) return <><h1 className="big-title">{quiz.title}</h1><p className="muted" style={{ textAlign: "center" }}>This quiz has no questions yet.</p></>;
-  if (i >= items.length)
+  if (!rounds) return <p>Loading…</p>;
+
+  const round = rounds.find((r) => r.id === roundId);
+  const backToRounds = () => { setRoundId(null); setStarted(false); setQi(0); };
+
+  // 1) Round blocks
+  if (!round)
     return (
       <>
         <h1 className="big-title">{quiz.title}</h1>
-        <p className="ans">You scored {score} out of {items.length}</p>
-        <div className="actions"><button onClick={onExit}>Back to home</button></div>
+        {rounds.length === 0
+          ? <p className="muted" style={{ textAlign: "center" }}>This quiz has no rounds yet.</p>
+          : <p className="muted" style={{ textAlign: "center", marginBottom: 16 }}>Choose a round to play</p>}
+        <div className="grid">
+          {rounds.map((r) => {
+            const n = r.questions.length;
+            const open = () => n > 0 && setRoundId(r.id);
+            return (
+              <div key={r.id} className={"quiz-card round-card" + (n === 0 ? " disabled" : "")}
+                tabIndex={n ? 0 : -1} role="button" aria-disabled={n === 0}
+                onClick={open} onKeyDown={(e) => e.key === "Enter" && open()}>
+                <div>
+                  <h2>{r.title}</h2>
+                  <p>{TYPES[r.type]}</p>
+                  <p className="muted">{n === 0 ? "No questions yet" : `${n} ${n === 1 ? "question" : "questions"} · ${r.timer_seconds}s each`}</p>
+                  {done.includes(r.id) && <span className="badge">✓ Completed</span>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <div className="actions"><button className="ghost" onClick={onExit}>Back to home</button></div>
       </>
     );
-  const { round, q } = items[i];
+
+  // 2) Round banner, then Start
+  if (!started) {
+    const n = round.questions.length;
+    return (
+      <>
+        <h1 className="big-title">{quiz.title}</h1>
+        <div className="round-banner">
+          <h2>{round.title}</h2>
+          <p>{TYPES[round.type]}</p>
+          <p className="muted">{n} {n === 1 ? "question" : "questions"} · {round.timer_seconds} seconds each</p>
+          <button onClick={() => setStarted(true)}>Start</button>
+          <div><button className="ghost" style={{ marginTop: 12 }} onClick={backToRounds}>Back to rounds</button></div>
+        </div>
+      </>
+    );
+  }
+
+  // 3) Questions of this round
+  const q = round.questions[qi];
   return (
     <>
       <h1 className="big-title">{quiz.title}</h1>
-      <p className="muted" style={{ textAlign: "center" }}>{round.title} · {TYPES[round.type]} · Question {i + 1} of {items.length}</p>
+      <p className="muted" style={{ textAlign: "center" }}>{round.title} · {TYPES[round.type]} · Question {qi + 1} of {round.questions.length}</p>
       <Question key={q.id} round={round} q={q}
-        onNext={(ok) => { if (ok) setScore((s) => s + 1); setI(i + 1); }} />
+        isLast={qi + 1 >= round.questions.length}
+        onNext={() => {
+          if (qi + 1 >= round.questions.length) { setDone((d) => (d.includes(round.id) ? d : [...d, round.id])); backToRounds(); }
+          else setQi(qi + 1);
+        }} />
     </>
   );
 }
 
-function Question({ round, q, onNext }) {
+function Question({ round, q, onNext, isLast }) {
   const [left, setLeft] = useState(round.timer_seconds);
   const [locked, setLocked] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
@@ -108,6 +155,7 @@ function Question({ round, q, onNext }) {
     r.lang = "en-IN";
     r.onresult = (e) => setText(e.results[0][0].transcript);
     r.onend = () => setListening(false);
+    r.onerror = () => setListening(false);
     setListening(true);
     r.start();
   };
@@ -119,6 +167,11 @@ function Question({ round, q, onNext }) {
       <div className={"timer" + (left <= 5 ? " low" : "")}>{left}s</div>
       {timedOut && <div className="timeout">Time out! Click “View answer” to see the answer.</div>}
       {round.type === "image" && q.image_url && <img className="img" src={q.image_url} alt="Identify this" />}
+      {round.type === "voice" && q.audio_url && (
+        <div style={{ textAlign: "center", margin: "12px 0" }}>
+          <audio controls src={q.audio_url} style={{ width: "100%", maxWidth: 420 }} />
+        </div>
+      )}
       <div className="q">{q.question}</div>
 
       {round.type === "mcq" && (
@@ -161,58 +214,106 @@ function Question({ round, q, onNext }) {
       <div className="actions">
         {!locked && <button onClick={() => setLocked(true)}>Lock answer</button>}
         {locked && !shown && <button onClick={() => setShown(true)}>View answer</button>}
-        {shown && <button onClick={() => onNext(correct)}>Next</button>}
+        {shown && <button onClick={onNext}>{isLast ? "Finish round" : "Next"}</button>}
       </div>
     </>
   );
 }
 
 /* ---------------- SETTINGS ---------------- */
-function Settings() {
+function Settings({ onFinish }) {
   const [quizzes, setQuizzes] = useState([]);
   const [quiz, setQuiz] = useState(null);
   const [rounds, setRounds] = useState([]);
   const [round, setRound] = useState(null);
   const [questions, setQuestions] = useState([]);
+  const [after, setAfter] = useState(false);
   const [title, setTitle] = useState("");
   const [rf, setRf] = useState({ title: "", type: "mcq", timer_seconds: 30 });
-  const blank = { question: "", options: ["", "", "", ""], answer: "", hints: "", image_url: "" };
+  const blank = { question: "", options: ["", "", "", ""], answer: "", hints: "", image_url: "", audio_url: "" };
   const [qf, setQf] = useState(blank);
+  const [uploading, setUploading] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const mediaRef = useRef(null);
+  const chunksRef = useRef([]);
 
   const loadQuizzes = async () => setQuizzes((await supabase.from("quizzes").select("*").order("created_at", { ascending: false })).data || []);
   const loadRounds = async (id) => setRounds((await supabase.from("rounds").select("*").eq("quiz_id", id).order("position")).data || []);
   const loadQs = async (id) => setQuestions((await supabase.from("questions").select("*").eq("round_id", id).order("position")).data || []);
   useEffect(() => { loadQuizzes(); }, []);
 
-  const addQuiz = async () => { if (!title.trim()) return; await supabase.from("quizzes").insert({ title: title.trim() }); setTitle(""); loadQuizzes(); };
+  const addQuiz = async () => {
+    if (!title.trim()) return;
+    const { data, error } = await supabase.from("quizzes").insert({ title: title.trim() }).select().single();
+    if (error) return alert(error.message);
+    setTitle(""); loadQuizzes();
+    setQuiz(data); setRound(null); setRounds([]); setAfter(false);
+  };
   const delQuiz = async (id) => { if (!confirm("Delete this quiz and everything in it?")) return; await supabase.from("quizzes").delete().eq("id", id); setQuiz(null); setRound(null); loadQuizzes(); };
   const addRound = async () => {
     if (!rf.title.trim()) return;
-    await supabase.from("rounds").insert({ ...rf, timer_seconds: Number(rf.timer_seconds) || 30, quiz_id: quiz.id, position: rounds.length });
+    const { data, error } = await supabase.from("rounds").insert({ ...rf, timer_seconds: Number(rf.timer_seconds) || 30, quiz_id: quiz.id, position: rounds.length }).select().single();
+    if (error) return alert(error.message);
     setRf({ ...rf, title: "" }); loadRounds(quiz.id);
+    setRound(data); setQuestions([]); setQf(blank); setAfter(false);
   };
-  const delRound = async (id) => { if (!confirm("Delete this round?")) return; await supabase.from("rounds").delete().eq("id", id); setRound(null); loadRounds(quiz.id); };
+  const delRound = async (id) => { if (!confirm("Delete this round?")) return; await supabase.from("rounds").delete().eq("id", id); setRound(null); setAfter(false); loadRounds(quiz.id); };
   const updTimer = async (r, v) => { await supabase.from("rounds").update({ timer_seconds: Number(v) || 30 }).eq("id", r.id); loadRounds(quiz.id); };
 
-  const upload = async (file) => {
+  // Generic upload to a storage bucket; stores the public URL in qf[field]
+  const upload = async (file, bucket, field) => {
     if (!file) return;
-    const path = `${Date.now()}-${file.name.replace(/\s+/g, "_")}`;
-    const { error } = await supabase.storage.from("quiz-images").upload(path, file);
+    setUploading(true);
+    const safe = file.name.replace(/[^\w.\-]/g, "_");
+    const path = `${Date.now()}-${safe}`;
+    const { error } = await supabase.storage.from(bucket).upload(path, file, { contentType: file.type || undefined });
+    setUploading(false);
     if (error) return alert(error.message);
-    setQf((f) => ({ ...f, image_url: supabase.storage.from("quiz-images").getPublicUrl(path).data.publicUrl }));
+    const url = supabase.storage.from(bucket).getPublicUrl(path).data.publicUrl;
+    setQf((f) => ({ ...f, [field]: url }));
   };
+
+  // Record audio with the microphone
+  const startRec = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return alert("Recording is not supported in this browser.");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream);
+      chunksRef.current = [];
+      mr.ondataavailable = (e) => e.data.size && chunksRef.current.push(e.data);
+      mr.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const type = (mr.mimeType || "audio/webm").split(";")[0];
+        const ext = type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm";
+        const file = new File([new Blob(chunksRef.current, { type })], `recording.${ext}`, { type });
+        upload(file, "quiz-audio", "audio_url");
+      };
+      mediaRef.current = mr;
+      mr.start();
+      setRecording(true);
+    } catch {
+      alert("Microphone permission denied.");
+    }
+  };
+  const stopRec = () => { mediaRef.current?.stop(); setRecording(false); };
+
   const addQ = async () => {
     const t = round.type;
     const opts = qf.options.map((o) => o.trim()).filter(Boolean);
     if (!qf.question.trim() || !qf.answer.trim()) return alert("Question and answer are required.");
     if (t === "mcq" && (opts.length < 2 || !opts.includes(qf.answer.trim()))) return alert("Add at least 2 options; the answer must match one option.");
     if (t === "image" && !qf.image_url) return alert("Add an image.");
-    await supabase.from("questions").insert({
+    if (uploading || recording) return alert("Please wait for the upload / recording to finish.");
+    const { error } = await supabase.from("questions").insert({
       round_id: round.id, question: qf.question.trim(), answer: qf.answer.trim(), position: questions.length,
-      options: t === "mcq" ? opts : [], image_url: t === "image" ? qf.image_url : null,
+      options: t === "mcq" ? opts : [],
+      image_url: t === "image" ? qf.image_url : null,
+      audio_url: t === "voice" && qf.audio_url ? qf.audio_url : null,
       hints: t === "hint" ? qf.hints.split("\n").map((h) => h.trim()).filter(Boolean) : [],
     });
+    if (error) return alert(error.message);
     setQf(blank); loadQs(round.id);
+    setAfter(true);
   };
   const delQ = async (id) => { await supabase.from("questions").delete().eq("id", id); loadQs(round.id); };
 
@@ -220,12 +321,12 @@ function Settings() {
     <>
       <h2>Settings</h2>
       <div className="panel">
-        <h3>Quizzes</h3>
+        <h3>Step 1: Add a quiz</h3>
         <div className="row"><input placeholder="New quiz name" value={title} onChange={(e) => setTitle(e.target.value)} style={{ flex: 1 }} /><button onClick={addQuiz}>Add quiz</button></div>
         {quizzes.map((q) => (
           <div className="row" key={q.id}>
             <span style={{ fontWeight: quiz?.id === q.id ? 800 : 400 }}>{q.title}</span>
-            <span><button className="ghost" onClick={() => { setQuiz(q); setRound(null); loadRounds(q.id); }}>Manage rounds</button>{" "}
+            <span><button className="ghost" onClick={() => { setQuiz(q); setRound(null); setAfter(false); loadRounds(q.id); }}>Manage rounds</button>{" "}
               <button className="del" onClick={() => delQuiz(q.id)}>Delete</button></span>
           </div>
         ))}
@@ -233,7 +334,7 @@ function Settings() {
 
       {quiz && (
         <div className="panel">
-          <h3>Rounds in “{quiz.title}”</h3>
+          <h3>Step 2: Add rounds to “{quiz.title}”</h3>
           <input placeholder="Round name" value={rf.title} onChange={(e) => setRf({ ...rf, title: e.target.value })} />
           <select value={rf.type} onChange={(e) => setRf({ ...rf, type: e.target.value })}>
             {Object.entries(TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -247,7 +348,7 @@ function Settings() {
               <span>
                 <input type="number" min="5" defaultValue={r.timer_seconds} style={{ width: 80, margin: 0 }} aria-label="Timer seconds"
                   onBlur={(e) => Number(e.target.value) !== r.timer_seconds && updTimer(r, e.target.value)} />{" "}
-                <button className="ghost" onClick={() => { setRound(r); loadQs(r.id); setQf(blank); }}>Questions</button>{" "}
+                <button className="ghost" onClick={() => { setRound(r); setAfter(false); loadQs(r.id); setQf(blank); }}>Questions</button>{" "}
                 <button className="del" onClick={() => delRound(r.id)}>Delete</button>
               </span>
             </div>
@@ -257,20 +358,60 @@ function Settings() {
 
       {round && (
         <div className="panel">
-          <h3>Questions in “{round.title}” ({TYPES[round.type]})</h3>
-          <input placeholder={round.type === "voice" ? "Prompt, e.g. Say the capital of India" : "Question"} value={qf.question} onChange={(e) => setQf({ ...qf, question: e.target.value })} />
-          {round.type === "mcq" && qf.options.map((o, k) => (
-            <input key={k} placeholder={`Option ${k + 1}`} value={o} onChange={(e) => { const op = [...qf.options]; op[k] = e.target.value; setQf({ ...qf, options: op }); }} />
-          ))}
-          {round.type === "hint" && <textarea rows={4} placeholder="Hints, one per line (shown one by one)" value={qf.hints} onChange={(e) => setQf({ ...qf, hints: e.target.value })} />}
-          {round.type === "image" && (
+          <h3>Step 3: Add questions to “{round.title}” ({TYPES[round.type]})</h3>
+
+          {after ? (
             <>
-              <input type="file" accept="image/*" onChange={(e) => upload(e.target.files[0])} />
-              <input placeholder="…or paste image URL" value={qf.image_url} onChange={(e) => setQf({ ...qf, image_url: e.target.value })} />
+              <p className="ans">Question added. {questions.length} in this round so far.</p>
+              <div className="actions">
+                <button onClick={() => setAfter(false)}>Add next question</button>
+                <button className="ghost" onClick={() => { setAfter(false); setRound(null); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Next round</button>
+                <button className="ghost" onClick={onFinish}>Finish setup</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <input placeholder={round.type === "voice" ? "Prompt, e.g. Say the capital of India" : "Question"} value={qf.question} onChange={(e) => setQf({ ...qf, question: e.target.value })} />
+              {round.type === "mcq" && qf.options.map((o, k) => (
+                <input key={k} placeholder={`Option ${k + 1}`} value={o} onChange={(e) => { const op = [...qf.options]; op[k] = e.target.value; setQf({ ...qf, options: op }); }} />
+              ))}
+              {round.type === "hint" && <textarea rows={4} placeholder="Hints, one per line (shown one by one)" value={qf.hints} onChange={(e) => setQf({ ...qf, hints: e.target.value })} />}
+
+              {round.type === "image" && (
+                <>
+                  <label className="muted">Upload image</label>
+                  <input type="file" accept="image/*" onChange={(e) => upload(e.target.files[0], "quiz-images", "image_url")} />
+                  <input placeholder="…or paste image URL" value={qf.image_url} onChange={(e) => setQf({ ...qf, image_url: e.target.value })} />
+                  {uploading && <p className="muted">Uploading…</p>}
+                  {qf.image_url && <img src={qf.image_url} alt="Preview" style={{ maxWidth: 240, maxHeight: 180, borderRadius: 8, display: "block", margin: "8px 0" }} />}
+                </>
+              )}
+
+              {round.type === "voice" && (
+                <>
+                  <label className="muted">Audio clip (optional): upload or record</label>
+                  <input type="file" accept="audio/*" onChange={(e) => upload(e.target.files[0], "quiz-audio", "audio_url")} />
+                  <div className="actions">
+                    {!recording
+                      ? <button className="ghost" onClick={startRec}>● Record voice</button>
+                      : <button className="del" onClick={stopRec}>■ Stop recording</button>}
+                  </div>
+                  {recording && <p className="muted">Recording…</p>}
+                  {uploading && <p className="muted">Uploading…</p>}
+                  {qf.audio_url && (
+                    <div style={{ margin: "8px 0" }}>
+                      <audio controls src={qf.audio_url} style={{ width: "100%" }} />
+                      <button className="del" onClick={() => setQf({ ...qf, audio_url: "" })}>Remove audio</button>
+                    </div>
+                  )}
+                </>
+              )}
+
+              <input placeholder={round.type === "mcq" ? "Correct answer (same text as an option)" : "Correct answer"} value={qf.answer} onChange={(e) => setQf({ ...qf, answer: e.target.value })} />
+              <button onClick={addQ} disabled={uploading || recording}>Add question</button>
             </>
           )}
-          <input placeholder={round.type === "mcq" ? "Correct answer (same text as an option)" : "Correct answer"} value={qf.answer} onChange={(e) => setQf({ ...qf, answer: e.target.value })} />
-          <button onClick={addQ}>Add question</button>
+
           {questions.map((q) => (
             <div className="row" key={q.id}><span>{q.question} <span className="muted">→ {q.answer}</span></span><button className="del" onClick={() => delQ(q.id)}>Delete</button></div>
           ))}
