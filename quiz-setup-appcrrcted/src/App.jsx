@@ -166,7 +166,7 @@ function Question({ round, q, onNext, isLast }) {
     <>
       <div className={"timer" + (left <= 5 ? " low" : "")}>{left}s</div>
       {timedOut && <div className="timeout">Time out! Click “View answer” to see the answer.</div>}
-      {round.type === "image" && q.image_url && <img className="img" src={q.image_url} alt="Identify this" />}
+      {(round.type === "image" || round.type === "hint") && q.image_url && <img className="img" src={q.image_url} alt="Identify this" />}
       {round.type === "voice" && q.audio_url && (
         <div style={{ textAlign: "center", margin: "12px 0" }}>
           <audio controls src={q.audio_url} style={{ width: "100%", maxWidth: 420 }} />
@@ -307,7 +307,7 @@ function Settings({ onFinish }) {
     const { error } = await supabase.from("questions").insert({
       round_id: round.id, question: qf.question.trim(), answer: qf.answer.trim(), position: questions.length,
       options: t === "mcq" ? opts : [],
-      image_url: t === "image" ? qf.image_url : null,
+      image_url: (t === "image" || t === "hint") && qf.image_url ? qf.image_url : null,
       audio_url: t === "voice" && qf.audio_url ? qf.audio_url : null,
       hints: t === "hint" ? qf.hints.split("\n").map((h) => h.trim()).filter(Boolean) : [],
     });
@@ -377,13 +377,18 @@ function Settings({ onFinish }) {
               ))}
               {round.type === "hint" && <textarea rows={4} placeholder="Hints, one per line (shown one by one)" value={qf.hints} onChange={(e) => setQf({ ...qf, hints: e.target.value })} />}
 
-              {round.type === "image" && (
+              {(round.type === "image" || round.type === "hint") && (
                 <>
-                  <label className="muted">Upload image</label>
+                  <label className="muted">{round.type === "hint" ? "Image (optional)" : "Upload image"}</label>
                   <input type="file" accept="image/*" onChange={(e) => upload(e.target.files[0], "quiz-images", "image_url")} />
                   <input placeholder="…or paste image URL" value={qf.image_url} onChange={(e) => setQf({ ...qf, image_url: e.target.value })} />
                   {uploading && <p className="muted">Uploading…</p>}
-                  {qf.image_url && <img src={qf.image_url} alt="Preview" style={{ maxWidth: 240, maxHeight: 180, borderRadius: 8, display: "block", margin: "8px 0" }} />}
+                  {qf.image_url && (
+                    <div style={{ margin: "8px 0" }}>
+                      <img src={qf.image_url} alt="Preview" style={{ maxWidth: 240, maxHeight: 180, borderRadius: 8, display: "block", marginBottom: 8 }} />
+                      {round.type === "hint" && <button className="del" onClick={() => setQf({ ...qf, image_url: "" })}>Remove image</button>}
+                    </div>
+                  )}
                 </>
               )}
 
